@@ -4,6 +4,9 @@ services:
   lip-office:
     image: ghcr.io/laughinginpurgatory/lip-office:latest
     container_name: lip-office
+    # Optional: uncomment one line to force an architecture. Omit for host auto-selection.
+    # platform: linux/amd64
+    # platform: linux/arm64
     restart: unless-stopped
     user: "1000:1000"
     ports:

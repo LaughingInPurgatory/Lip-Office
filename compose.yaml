@@ -2,6 +2,9 @@ services:
   lip-office:
     image: ${LIP_OFFICE_IMAGE:-lip-office:local}
     build: .
+    # Optional: uncomment one line to force an architecture. Omit for host auto-selection.
+    # platform: linux/amd64
+    # platform: linux/arm64
     user: "${PUID:-1000}:${PGID:-1000}"
     restart: unless-stopped
     ports:

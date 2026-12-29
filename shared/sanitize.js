@@ -3,7 +3,7 @@
 // Documents arrive from uploads, get stored on disk, and are later rendered
 // with innerHTML in every browser that opens them. That is a stored-XSS path,
 // so anything stored or served goes through here first.
-import { parseMarkup } from './html.js';
+import { escapeXml, parseMarkup } from './html.js';
 import { parseImageDataUrl } from './images.js';
 
 const ALLOWED_TAGS = new Set([
@@ -30,6 +30,7 @@ function cleanStyle(value) {
       const name = rule.slice(0, colon).trim().toLowerCase();
       const raw = rule.slice(colon + 1).trim();
       if (!STYLE_PROPS.has(name)) return '';
+      if (/[<>"'&\u0000-\u001f]/.test(raw) || raw.length > 160) return '';
       if (name === 'position' && raw.toLowerCase() !== 'relative') return '';
       if (['left', 'top'].includes(name) && !/^-?(?:\d+(?:\.\d+)?|\.\d+)(?:px|pt|in|cm|mm)?$/i.test(raw)) return '';
       // url()/expression()/javascript: are the CSS-level injection vectors.
@@ -51,7 +52,7 @@ function cleanAttrs(tag, attrs) {
       out.push(`align="${String(attrs.align).toLowerCase()}"`);
     }
     const style = cleanStyle(attrs.style || '');
-    if (style) out.push(`style="${style.replace(/"/g, '&quot;')}"`);
+    if (style) out.push(`style="${escapeXml(style)}"`);
     for (const dimension of ['width', 'height']) {
       const size = Math.min(1600, Math.max(1, Number.parseInt(attrs[dimension], 10) || 0));
       if (size) out.push(`${dimension}="${size}"`);
@@ -61,12 +62,12 @@ function cleanAttrs(tag, attrs) {
   for (const [name, value] of Object.entries(attrs)) {
     if (name === 'style') {
       const style = cleanStyle(value);
-      if (style) out.push(`style="${style.replace(/"/g, '&quot;')}"`);
+      if (style) out.push(`style="${escapeXml(style)}"`);
       continue;
     }
     if (tag === 'a' && name === 'href') {
       const href = String(value).trim().replace(/[\u0000-\u001f]/g, '');
-      if (SAFE_URL.test(href)) out.push(`href="${href.replace(/"/g, '&quot;')}"`);
+      if (SAFE_URL.test(href)) out.push(`href="${escapeXml(href)}"`);
       continue;
     }
     if ((tag === 'td' || tag === 'th') && (name === 'colspan' || name === 'rowspan')) {
@@ -105,7 +106,7 @@ function render(node) {
     const style = cleanStyle(node.attrs.style || '');
     if (style) rules.push(style);
     if (node.attrs.face && /^[\w\s,-]{1,80}$/.test(node.attrs.face)) rules.push(`font-family:${node.attrs.face}`);
-    return rules.length ? `<span style="${rules.join(';')}">${inner}</span>` : inner;
+    return rules.length ? `<span style="${escapeXml(rules.join(';'))}">${inner}</span>` : inner;
   }
 
   if (!ALLOWED_TAGS.has(node.tag)) return inner; // unwrap unknown wrappers, keep their text

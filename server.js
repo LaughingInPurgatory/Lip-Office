@@ -5,7 +5,8 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { parseDocument, serializeDocument, mimeFor } from './lib/convert.js';
+import { mimeFor } from './lib/convert.js';
+import { convertInWorker } from './lib/conversion.js';
 import { createStore, safeRelativePath } from './lib/store.js';
 import { kindOf, extensionOf, SAVE_FORMATS } from './shared/model.js';
 
@@ -227,7 +228,7 @@ async function handleApi(req, res, pathname, query) {
     const body = await readBody(req);
     const name = displayName(body.name);
     const buffer = decodeBase64(body.data);
-    const parsed = attachSourceDocx(await parseDocument(name, buffer), name, buffer);
+    const parsed = attachSourceDocx(await convertInWorker({ operation: 'parse', name, buffer }), name, buffer);
     return sendJson(res, 200, { name, kind: parsed.kind, doc: parsed.doc });
   }
 
@@ -263,7 +264,7 @@ async function handleApi(req, res, pathname, query) {
       return res.end(buffer);
     }
 
-    const parsed = attachSourceDocx(await parseDocument(name, buffer), name, buffer);
+    const parsed = attachSourceDocx(await convertInWorker({ operation: 'parse', name, buffer }), name, buffer);
     return sendJson(res, 200, { name, kind: parsed.kind, doc: parsed.doc });
   }
 
@@ -278,8 +279,8 @@ async function handleApi(req, res, pathname, query) {
       return sendError(res, 400, `cannot save ${kind} documents as .${format}`);
     }
     const originalDocx = kind === 'word' && format === 'docx' ? originalDocxForSave(body.doc) : null;
-    const written = originalDocx ? { buffer: originalDocx, mime: mimeFor('docx') } : await serializeDocument(body.doc, format, kind);
-    await store.write(name, written.buffer);
+    const written = originalDocx ? { buffer: originalDocx } : await convertInWorker({ operation: 'serialize', doc: body.doc, format, kind });
+    await store.write(name, Buffer.from(written.buffer));
     return sendJson(res, 200, { name, kind, format, bytes: written.buffer.length });
   }
 

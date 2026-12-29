@@ -12,6 +12,12 @@ export class FormulaError extends Error {
   }
 }
 
+// Bound work across all ranges evaluated by a single formula, including dependencies.
+const MAX_RANGE_CELLS = 100000;
+const MAX_ENGINE_RANGE_CELLS = 1000000;
+const MAX_FORMULA_LENGTH = 8192;
+const MAX_TEXT_LENGTH = 32767;
+
 const LETTERS = /^([A-Z]+)([0-9]+)$/;
 
 export function colToNum(letters) {
@@ -65,6 +71,7 @@ function tokenize(src) {
 // ------------------------------------------------------------------- parser
 
 function parse(src) {
+  if (src.length > MAX_FORMULA_LENGTH) throw new FormulaError('#NUM!');
   const tokens = tokenize(src);
   let i = 0;
   const peek = () => tokens[i];
@@ -191,7 +198,16 @@ function toText(v) {
   if (Array.isArray(v)) return toText(v.length ? v[0] : '');
   if (typeof v === 'boolean') return v ? 'TRUE' : 'FALSE';
   if (isBlank(v)) return '';
-  return String(v);
+  const text = String(v);
+  if (text.length > MAX_TEXT_LENGTH) throw new FormulaError('#VALUE!');
+  return text;
+}
+
+function joinText(values, delimiter = '') {
+  const parts = values.map(toText);
+  const length = parts.reduce((sum, part) => sum + part.length, Math.max(0, parts.length - 1) * delimiter.length);
+  if (length > MAX_TEXT_LENGTH) throw new FormulaError('#VALUE!');
+  return parts.join(delimiter);
 }
 
 function toBool(v) {
@@ -208,7 +224,7 @@ function toBool(v) {
 function flatten(values) {
   const out = [];
   for (const v of values) {
-    if (Array.isArray(v)) out.push(...flatten(v));
+    if (Array.isArray(v)) { for (const item of flatten(v)) out.push(item); }
     else out.push(v);
   }
   return out;
@@ -263,20 +279,36 @@ function list(value) {
   return flatten([value]);
 }
 
-function matchesCriteria(value, criteria) {
+function wildcardMatch(pattern, value, tick) {
+  if (pattern.length > 256) throw new FormulaError('#VALUE!');
+  const tokens = [];
+  for (let i = 0; i < pattern.length; i++) {
+    if (pattern[i] === '~' && i + 1 < pattern.length) tokens.push({ literal: pattern[++i].toLowerCase() });
+    else if (pattern[i] === '*' || pattern[i] === '?') tokens.push(pattern[i]);
+    else tokens.push({ literal: pattern[i].toLowerCase() });
+  }
+  const text = value.toLowerCase();
+  let p = 0, t = 0, star = -1, retry = 0, steps = 0;
+  while (t < text.length) {
+    if ((steps & 63) === 0) tick();
+    if (++steps > 100000) throw new FormulaError('#NUM!');
+    if (tokens[p] === '?' || tokens[p]?.literal === text[t]) { p++; t++; }
+    else if (tokens[p] === '*') { star = p++; retry = t; }
+    else if (star >= 0) { p = star + 1; t = ++retry; }
+    else return false;
+  }
+  while (tokens[p] === '*') p++;
+  return p === tokens.length;
+}
+
+function matchesCriteria(value, criteria, tick) {
+  tick();
   const source = toText(criteria);
   const match = /^(<=|>=|<>|=|<|>)(.*)$/.exec(source);
   if (match) return compare(match[1], value, match[2]);
   if (/[?*]/.test(source)) {
     if (isBlank(value)) return false;
-    let pattern = '^';
-    for (let i = 0; i < source.length; i++) {
-      if (source[i] === '~' && i + 1 < source.length) pattern += source[++i].replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      else if (source[i] === '*') pattern += '.*';
-      else if (source[i] === '?') pattern += '.';
-      else pattern += source[i].replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    }
-    return new RegExp(`${pattern}$`, 'i').test(toText(value));
+    return wildcardMatch(source, toText(value), tick);
   }
   return compare('=', value, criteria);
 }
@@ -288,7 +320,7 @@ function filteredValues(rangeNodes, criteriaNodes, ctx) {
   const count = ranges[0]?.length || 0;
   const indices = [];
   for (let i = 0; i < count; i++) {
-    if (ranges.every((items, j) => matchesCriteria(items[i], criteria[j]))) indices.push(i);
+    if (ranges.every((items, j) => matchesCriteria(items[i], criteria[j], ctx.tick))) indices.push(i);
   }
   return indices;
 }
@@ -297,7 +329,7 @@ function tableCell(node, row, col, ctx) {
   if (node.t === 'range') {
     const a = parseRef(node.from);
     const b = parseRef(node.to);
-    if (!a || !b) throw new FormulaError('#REF!');
+    if (!a || !b || [a, b].some((ref) => ref.row < 1 || ref.row > 5000 || ref.col < 1 || ref.col > 256)) throw new FormulaError('#REF!');
     const height = Math.abs(b.row - a.row) + 1;
     const width = Math.abs(b.col - a.col) + 1;
     if (row < 1 || col < 1 || row > height || col > width) throw new FormulaError('#REF!');
@@ -313,7 +345,7 @@ function arrayShape(node) {
   if (node.t !== 'range') return { rows: 1, cols: 1 };
   const a = parseRef(node.from);
   const b = parseRef(node.to);
-  if (!a || !b) throw new FormulaError('#REF!');
+  if (!a || !b || [a, b].some((ref) => ref.row < 1 || ref.row > 5000 || ref.col < 1 || ref.col > 256)) throw new FormulaError('#REF!');
   return { rows: Math.abs(b.row - a.row) + 1, cols: Math.abs(b.col - a.col) + 1 };
 }
 
@@ -339,14 +371,17 @@ const FUNCS = {
     const values = list(ctx.eval(args[0]));
     const criteria = ctx.eval(args[1]);
     const sums = list(args[2] ? ctx.eval(args[2]) : values);
-    return values.reduce((total, value, i) => matchesCriteria(value, criteria) ? total + toNumber(sums[i] ?? 0) : total, 0);
+    return values.reduce((total, value, i) => matchesCriteria(value, criteria, ctx.tick) ? total + toNumber(sums[i] ?? 0) : total, 0);
   },
-  COUNTIF: (args, ctx) => list(ctx.eval(args[0])).filter((value) => matchesCriteria(value, ctx.eval(args[1]))).length,
+  COUNTIF: (args, ctx) => {
+    const values = list(ctx.eval(args[0])), criteria = ctx.eval(args[1]);
+    return values.filter((value) => matchesCriteria(value, criteria, ctx.tick)).length;
+  },
   AVERAGEIF: (args, ctx) => {
     const values = list(ctx.eval(args[0]));
     const criteria = ctx.eval(args[1]);
     const sums = list(args[2] ? ctx.eval(args[2]) : values);
-    const selected = values.flatMap((value, i) => matchesCriteria(value, criteria) ? [sums[i]] : []).filter((v) => !isBlank(v));
+    const selected = values.flatMap((value, i) => matchesCriteria(value, criteria, ctx.tick) ? [sums[i]] : []).filter((v) => !isBlank(v));
     if (!selected.length) throw new FormulaError('#DIV/0!');
     const numeric = numbers(selected);
     if (!numeric.length) throw new FormulaError('#DIV/0!');
@@ -382,7 +417,7 @@ const FUNCS = {
     if (ranges.some((range) => list(ctx.eval(range)).length !== values.length)) throw new FormulaError('#VALUE!');
     const indexes = filteredValues(ranges, args.slice(2).filter((_, i) => i % 2 === 0), ctx);
     const selected = numbers(indexes.map((i) => values[i]));
-    return selected.length ? Math.max(...selected) : 0;
+    return selected.length ? selected.reduce((a, b) => Math.max(a, b), -Infinity) : 0;
   },
   MINIFS: (args, ctx) => {
     if (args.length < 3 || args.length % 2 !== 1) throw new FormulaError('#VALUE!');
@@ -391,7 +426,7 @@ const FUNCS = {
     if (ranges.some((range) => list(ctx.eval(range)).length !== values.length)) throw new FormulaError('#VALUE!');
     const indexes = filteredValues(ranges, args.slice(2).filter((_, i) => i % 2 === 0), ctx);
     const selected = numbers(indexes.map((i) => values[i]));
-    return selected.length ? Math.min(...selected) : 0;
+    return selected.length ? selected.reduce((a, b) => Math.min(a, b), Infinity) : 0;
   },
   COUNTBLANK: (args, ctx) => list(ctx.eval(args[0])).filter(isBlank).length,
   SUMPRODUCT: (args, ctx) => {
@@ -703,7 +738,10 @@ const FUNCS = {
     const text = toText(ctx.eval(args[0])); const oldText = toText(ctx.eval(args[1])); const replacement = toText(ctx.eval(args[2]));
     if (!oldText) return text;
     const instance = args.length > 3 ? Math.trunc(ctx.num(ctx.eval(args[3]))) : 0;
-    if (instance < 1) return text.split(oldText).join(replacement);
+    if (instance < 1) {
+      const parts = text.split(oldText);
+      return joinText(parts, replacement);
+    }
     let count = 0;
     return text.replaceAll(oldText, (found) => (++count === instance ? replacement : found));
   },
@@ -712,14 +750,19 @@ const FUNCS = {
     return text.slice(0, Math.max(0, start)) + toText(ctx.eval(args[3])) + text.slice(Math.max(0, start) + count);
   },
   PROPER: (args, ctx) => toText(ctx.eval(args[0])).toLowerCase().replace(/(^|[^A-Za-z0-9])([A-Za-z])/g, (_, before, letter) => before + letter.toUpperCase()),
-  REPT: (args, ctx) => toText(ctx.eval(args[0])).repeat(Math.max(0, Math.min(32767, Math.trunc(ctx.num(ctx.eval(args[1])))))),
+  REPT: (args, ctx) => {
+    const text = toText(ctx.eval(args[0]));
+    const count = Math.max(0, Math.min(MAX_TEXT_LENGTH, Math.trunc(ctx.num(ctx.eval(args[1])))));
+    if (text.length * count > MAX_TEXT_LENGTH) throw new FormulaError('#VALUE!');
+    return text.repeat(count);
+  },
   CLEAN: (args, ctx) => toText(ctx.eval(args[0])).replace(/[\x00-\x1f]/g, ''),
   CHAR: (args, ctx) => String.fromCodePoint(Math.max(1, Math.min(255, Math.trunc(ctx.num(ctx.eval(args[0])))))),
   CODE: (args, ctx) => { const first = toText(ctx.eval(args[0]))[0]; if (!first) throw new FormulaError('#VALUE!'); return first.codePointAt(0); },
   TEXTJOIN: (args, ctx) => {
     const delimiter = toText(ctx.eval(args[0])); const ignoreEmpty = toBool(ctx.eval(args[1]));
     const values = flatten(args.slice(2).map((arg) => ctx.eval(arg))).map(toText);
-    return (ignoreEmpty ? values.filter((value) => value !== '') : values).join(delimiter);
+    return joinText(ignoreEmpty ? values.filter((value) => value !== '') : values, delimiter);
   },
   TEXTBEFORE: (args, ctx) => {
     const text = toText(ctx.eval(args[0])); const delimiter = toText(ctx.eval(args[1]));
@@ -750,11 +793,11 @@ const FUNCS = {
   },
   MIN: (args, ctx) => {
     const list = numbers(ctx.values(args));
-    return list.length ? Math.min(...list) : 0;
+    return list.length ? list.reduce((a, b) => Math.min(a, b), Infinity) : 0;
   },
   MAX: (args, ctx) => {
     const list = numbers(ctx.values(args));
-    return list.length ? Math.max(...list) : 0;
+    return list.length ? list.reduce((a, b) => Math.max(a, b), -Infinity) : 0;
   },
   COUNT: (args, ctx) => numbers(ctx.values(args)).length,
   COUNTA: (args, ctx) => flatten(ctx.values(args)).filter((v) => !isBlank(v)).length,
@@ -813,8 +856,8 @@ const FUNCS = {
   UPPER: (args, ctx) => toText(ctx.eval(args[0])).toUpperCase(),
   LOWER: (args, ctx) => toText(ctx.eval(args[0])).toLowerCase(),
   TRIM: (args, ctx) => toText(ctx.eval(args[0])).trim().replace(/\s+/g, ' '),
-  CONCAT: (args, ctx) => flatten(ctx.values(args)).map(toText).join(''),
-  CONCATENATE: (args, ctx) => flatten(ctx.values(args)).map(toText).join(''),
+  CONCAT: (args, ctx) => joinText(flatten(ctx.values(args))),
+  CONCATENATE: (args, ctx) => joinText(flatten(ctx.values(args))),
   ROUNDUP: (args, ctx) => {
     const digits = args.length > 1 ? ctx.num(ctx.eval(args[1])) : 0;
     const factor = Math.pow(10, digits);
@@ -836,6 +879,7 @@ export function functionNames() {
 // ------------------------------------------------------------------- engine
 
 function evalNode(node, ctx) {
+  ctx.tick();
   switch (node.t) {
     case 'num': return node.v;
     case 'str': return node.v;
@@ -853,7 +897,7 @@ function evalNode(node, ctx) {
     }
     case 'bin': {
       const { op } = node;
-      if (op === '&') return toText(evalNode(node.a, ctx)) + toText(evalNode(node.b, ctx));
+      if (op === '&') return joinText([evalNode(node.a, ctx), evalNode(node.b, ctx)]);
       if (['=', '<>', '<', '>', '<=', '>='].includes(op)) {
         return compare(op, evalNode(node.a, ctx), evalNode(node.b, ctx));
       }
@@ -885,14 +929,19 @@ export function makeEngine(cells) {
   const source = cells || {};
   const memo = new Map();
   const active = new Set();
+  let rangeCells = 0;
+  let totalRangeCells = 0;
+  let steps = 0;
 
   function get(ref) {
+    if (!active.size) rangeCells = 0;
     if (memo.has(ref)) return memo.get(ref);
     if (active.has(ref)) throw new FormulaError('#CYCLE!');
+    if (active.size >= 128) throw new FormulaError('#NUM!');
 
     const cell = source[ref];
     const raw = cell === undefined || cell === null ? '' : String(cell);
-    if (raw === '') return (memo.set(ref, ''), '');
+    if (raw === '') return '';
 
     if (raw[0] !== '=') {
       const trimmed = raw.trim();
@@ -913,7 +962,11 @@ export function makeEngine(cells) {
   function range(from, to) {
     const a = parseRef(from);
     const b = parseRef(to);
-    if (!a || !b) throw new FormulaError('#REF!');
+    if (!a || !b || [a, b].some(({ row, col }) => row < 1 || row > 5000 || col < 1 || col > 256)) throw new FormulaError('#REF!');
+    const size = (Math.abs(a.row - b.row) + 1) * (Math.abs(a.col - b.col) + 1);
+    rangeCells += size;
+    if (rangeCells > MAX_RANGE_CELLS || totalRangeCells + size > MAX_ENGINE_RANGE_CELLS) throw new FormulaError('#NUM!');
+    totalRangeCells += size;
     const values = [];
     for (let r = Math.min(a.row, b.row); r <= Math.max(a.row, b.row); r++) {
       for (let c = Math.min(a.col, b.col); c <= Math.max(a.col, b.col); c++) {
@@ -924,6 +977,7 @@ export function makeEngine(cells) {
   }
 
   const ctx = {
+    tick: () => { if (++steps > 1000000) throw new FormulaError('#NUM!'); },
     get,
     range,
     num: toNumber,

@@ -2,7 +2,7 @@
 // and the server converts HTML to and from .docx/.odt/.rtf/.txt on save/open.
 import { sanitizeHtml } from '/shared/sanitize.js';
 import { blankWord, normalizeWord } from '/shared/model.js';
-import { MAX_IMAGE_BYTES } from '/shared/images.js';
+import { MAX_IMAGE_BYTES, parseImageDataUrl } from '/shared/images.js';
 import { paperDimensions } from '/shared/paper.js';
 
 const TABLE_HTML = `<table><tbody>${'<tr><td><br></td><td><br></td><td><br></td></tr>'.repeat(3)}</tbody></table><p><br></p>`;
@@ -57,6 +57,23 @@ export function createWordEditor(root) {
   // Clicking a toolbar control blurs the page, so keep the last caret range and
   // put it back before running the command.
   let savedRange = null;
+  let statsTimer = 0;
+  function updateStats() {
+    clearTimeout(statsTimer);
+    statsTimer = window.setTimeout(() => {
+      const sheets = pages();
+      const text = sheets.map((sheet) => sheet.innerText).join('\n').trim();
+      const count = text ? text.split(/\s+/).length : 0;
+      root.querySelector('#word-count-button').textContent = `${count.toLocaleString()} words`;
+      root.querySelector('#word-page-count').textContent = `${sheets.length} ${sheets.length === 1 ? 'page' : 'pages'}`;
+    }, 180);
+  }
+  root.querySelector('#word-count-button').addEventListener('click', () => window.alert(
+    pages().map((sheet) => sheet.innerText).join('\n').trim().split(/\s+/).filter(Boolean).length + ' words · ' +
+    pages().map((sheet) => sheet.innerText).join('\n').trim().length + ' characters · ' + pages().length + ' pages'
+  ));
+  new MutationObserver(updateStats).observe(page, { childList: true, characterData: true, subtree: true });
+  updateStats();
 
   function reveal(button) {
     (activeRegion?.matches('.page-region') ? activeRegion : page).focus();
@@ -76,6 +93,69 @@ export function createWordEditor(root) {
     if (options.restore) reveal();
     document.execCommand(command, false, value);
     syncToolbar();
+  }
+
+  let findPosition = -1;
+  let lastFind = '';
+  function findRanges(query, matchCase) {
+    if (!query) return [];
+    const ranges = [];
+    for (const sheet of pages()) {
+      const walker = document.createTreeWalker(sheet, NodeFilter.SHOW_TEXT);
+      const nodes = [];
+      let text = '', node;
+      while ((node = walker.nextNode())) {
+        nodes.push({ node, start: text.length });
+        text += node.data;
+      }
+      const pattern = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), matchCase ? 'g' : 'gi');
+      let firstIndex = 0, lastIndex = 0;
+      for (const match of text.matchAll(pattern)) {
+        if (ranges.length >= 10000) return ranges;
+        const pos = match.index, end = pos + match[0].length;
+        while (firstIndex + 1 < nodes.length && nodes[firstIndex + 1].start <= pos) firstIndex++;
+        while (lastIndex + 1 < nodes.length && nodes[lastIndex + 1].start < end) lastIndex++;
+        const first = nodes[firstIndex], last = nodes[lastIndex];
+        if (!first || !last) continue;
+        const range = document.createRange();
+        range.setStart(first.node, pos - first.start);
+        range.setEnd(last.node, end - last.start);
+        ranges.push(range);
+      }
+    }
+    return ranges;
+  }
+
+  function workspaceFind(query, matchCase) {
+    const key = String(matchCase) + ':' + query;
+    if (key !== lastFind) { findPosition = -1; lastFind = key; }
+    const ranges = findRanges(query, matchCase);
+    if (!ranges.length) return 'No matches';
+    findPosition = (findPosition + 1) % ranges.length;
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(ranges[findPosition]);
+    if (globalThis.CSS?.highlights && globalThis.Highlight) {
+      CSS.highlights.set('writer-find', new Highlight(ranges[findPosition]));
+    }
+    savedRange = ranges[findPosition].cloneRange();
+    ranges[findPosition].startContainer.parentElement?.scrollIntoView({ block: 'nearest' });
+    return `${findPosition + 1} of ${ranges.length} matches`;
+  }
+
+  function workspaceReplace(query, replacement, matchCase, all) {
+    const ranges = findRanges(query, matchCase);
+    if (!ranges.length) return 'No matches';
+    const chosen = all ? ranges : [ranges[Math.max(0, findPosition) % ranges.length]];
+    for (const range of [...chosen].reverse()) {
+      range.deleteContents();
+      range.insertNode(document.createTextNode(replacement));
+    }
+    sourceDocxDirty = true;
+    globalThis.CSS?.highlights?.delete('writer-find');
+    findPosition = -1;
+    scheduleRepaginate();
+    return `Replaced ${chosen.length} ${chosen.length === 1 ? 'match' : 'matches'}`;
   }
 
   function closeAlignmentMenu() {
@@ -161,7 +241,11 @@ export function createWordEditor(root) {
     }
     const reader = new FileReader();
     reader.addEventListener('load', () => {
-      if (typeof reader.result === 'string') insertImage(reader.result, file.name || '');
+      if (typeof reader.result !== 'string' || !parseImageDataUrl(reader.result)) {
+        window.alert('This image has invalid or oversized dimensions.');
+        return;
+      }
+      insertImage(reader.result, file.name || '');
     }, { once: true });
     reader.readAsDataURL(file);
   }
@@ -419,8 +503,8 @@ export function createWordEditor(root) {
       button.setAttribute('aria-pressed', pressed ? 'true' : 'false');
     }
 
-    alignCurrent.textContent = ['Centre', 'Right', 'Left'].find((label, index) => {
-      try { return document.queryCommandState(['justifyCenter', 'justifyRight', 'justifyLeft'][index]); }
+    alignCurrent.textContent = ['Justify', 'Centre', 'Right', 'Left'].find((label, index) => {
+      try { return document.queryCommandState(['justifyFull', 'justifyCenter', 'justifyRight', 'justifyLeft'][index]); }
       catch { return false; }
     }) || 'Left';
 
@@ -677,6 +761,13 @@ export function createWordEditor(root) {
   return {
     kind: 'word',
     name: '',
+    workspaceFind,
+    workspaceReplace,
+    workspaceClearFind() { globalThis.CSS?.highlights?.delete('writer-find'); },
+    workspaceCount() {
+      const text = pages().map((sheet) => sheet.innerText).join('\n').trim();
+      return `${text ? text.split(/\s+/).length : 0} words · ${text.length} characters · ${pages().length} pages`;
+    },
 
     newDocument() {
       sourceDocxToken = '';

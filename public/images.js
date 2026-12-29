@@ -166,6 +166,53 @@ export function createImageEditor(root) {
     renderLayers();
   }
 
+  const histogramDialog = root.querySelector('#image-histogram-dialog');
+  const histogramCanvas = root.querySelector('#image-histogram');
+  const histogramChannel = root.querySelector('#image-histogram-channel');
+  function drawHistogram() {
+    const sample = document.createElement('canvas');
+    const ratio = Math.min(1, 512 / Math.max(width, height));
+    sample.width = Math.max(1, Math.round(width * ratio));
+    sample.height = Math.max(1, Math.round(height * ratio));
+    const context = sample.getContext('2d', { willReadFrequently: true });
+    context.scale(ratio, ratio);
+    if (backgroundColor) { context.fillStyle = backgroundColor; context.fillRect(0, 0, width, height); }
+    for (const layer of layers) drawLayer(context, layer);
+    const pixels = context.getImageData(0, 0, sample.width, sample.height).data;
+    const bins = Array.from({ length: 4 }, () => new Uint32Array(256));
+    let count = 0;
+    for (let i = 0; i < pixels.length; i += 4) {
+      if (!pixels[i + 3]) continue;
+      const [r, g, b] = pixels.subarray(i, i + 3);
+      bins[0][r]++; bins[1][g]++; bins[2][b]++;
+      bins[3][Math.round(.2126 * r + .7152 * g + .0722 * b)]++;
+      count++;
+    }
+    const target = histogramCanvas.getContext('2d');
+    const w = histogramCanvas.width, h = histogramCanvas.height;
+    target.clearRect(0, 0, w, h);
+    target.fillStyle = '#202124'; target.fillRect(0, 0, w, h);
+    target.strokeStyle = '#45474a';
+    for (let n = 1; n < 4; n++) { target.beginPath(); target.moveTo(w * n / 4, 0); target.lineTo(w * n / 4, h); target.stroke(); }
+    const channels = { rgb: [0, 1, 2], red: [0], green: [1], blue: [2], luma: [3] }[histogramChannel.value];
+    const colours = ['#f28b82', '#81c995', '#8ab4f8', '#e8eaed'];
+    const peak = Math.max(1, ...channels.flatMap((channel) => [...bins[channel]]));
+    for (const channel of channels) {
+      target.beginPath(); target.moveTo(0, h);
+      for (let n = 0; n < 256; n++) target.lineTo(n * w / 255, h - bins[channel][n] / peak * (h - 8));
+      target.lineTo(w, h); target.closePath();
+      target.fillStyle = colours[channel]; target.globalAlpha = .55; target.fill();
+    }
+    target.globalAlpha = 1;
+    root.querySelector('#image-histogram-summary').textContent = `${count.toLocaleString()} non-transparent sample pixels · shadows to highlights`;
+  }
+  histogramChannel.addEventListener('change', drawHistogram);
+  root.querySelector('#image-histogram-open').addEventListener('click', () => {
+    drawHistogram();
+    histogramDialog.showModal();
+  });
+  root.querySelector('#image-histogram-close').addEventListener('click', () => histogramDialog.close());
+
   function transformHandles(layer) {
     const corners = [[0, 0], [width, 0], [width, height], [0, height]].map(([x, y]) => forwardLayerPoint({ x, y }, layer));
     const midpoint = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });

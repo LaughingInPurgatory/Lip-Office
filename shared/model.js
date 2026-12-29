@@ -152,6 +152,8 @@ export function normalizeSheet(doc) {
         ...(Number.isFinite(fontSize) && fontSize >= 6 && fontSize <= 96 ? { fontSize } : {}),
       };
       for (const property of ['bold', 'italic', 'underline', 'strike']) if (style[property] === true) clean[property] = true;
+      if (['left', 'center', 'right'].includes(style.align)) clean.align = style.align;
+      if (['number', 'percent', 'currency'].includes(style.numberFormat)) clean.numberFormat = style.numberFormat;
       for (const property of ['fontColor', 'fillColor']) {
         if (typeof style[property] === 'string' && /^#[0-9a-f]{6}$/i.test(style[property])) clean[property] = style[property].toLowerCase();
       }

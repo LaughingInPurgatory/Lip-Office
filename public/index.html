@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Lip Office</title>
-<link rel="stylesheet" href="/app.css?v=images-editor">
+<link rel="stylesheet" href="/app.css?v=workspace-2">
 </head>
 <body>
 
@@ -45,6 +45,7 @@
 
 <main>
   <section id="editor-word" class="editor">
+    <div class="workspace-menus" data-workspace-menus="word"></div>
     <div class="toolbar" id="word-toolbar">
       <select data-command="formatBlock" class="paragraph-style-select" title="Paragraph style">
         <option value="P">Normal text</option>
@@ -67,6 +68,7 @@
           <option value="24">24 pt</option><option value="28">28 pt</option><option value="36">36 pt</option>
         </select>
       </label>
+      <details class="toolbar-disclosure"><summary>Page setup <span aria-hidden="true">▾</span></summary><div class="toolbar-panel">
       <label class="layout-control" title="Number of text columns">Columns
         <select id="word-columns"><option value="1">1</option><option value="2">2</option><option value="3">3</option></select>
       </label>
@@ -82,6 +84,7 @@
       <label class="layout-control">Margins
         <select id="word-margin"><option value="0.5">0.5 in</option><option value="0.75">0.75 in</option><option value="1">1 in</option></select>
       </label>
+      </div></details>
       <span class="divider"></span>
       <button data-command="bold" title="Bold"><b>B</b></button>
       <button data-command="italic" title="Italic"><i>I</i></button>
@@ -103,6 +106,7 @@
           <button type="button" data-command="justifyLeft" title="Align left">Left</button>
           <button type="button" data-command="justifyCenter" title="Centre">Centre</button>
           <button type="button" data-command="justifyRight" title="Align right">Right</button>
+          <button type="button" data-command="justifyFull" title="Justify text">Justify</button>
         </div>
       </div>
       <span class="divider"></span>
@@ -124,12 +128,20 @@
       <div id="word-page" class="word-pages" contenteditable="true" aria-label="Document pages"></div>
       <div id="word-footer" class="page-region page-footer" contenteditable="true" data-placeholder="Footer"></div>
     </div>
+    <div class="word-statusbar"><span id="word-page-count">Page 1</span><button type="button" id="word-count-button" title="Show document statistics">0 words</button></div>
   </section>
 
   <section id="editor-sheet" class="editor hidden">
+    <div class="workspace-menus" data-workspace-menus="sheet"></div>
     <div class="toolbar" id="sheet-toolbar">
-      <span class="refbox" id="sheet-ref">A1</span>
-      <input class="formula" id="sheet-formula" spellcheck="false" autocomplete="off" placeholder="value, or =SUM(A1:A9)">
+      <div class="formula-bar"><input class="refbox" id="sheet-ref" aria-label="Go to cell" value="A1" spellcheck="false" autocomplete="off"><span class="fx-mark" aria-hidden="true">ƒx</span><input class="formula" id="sheet-formula" aria-label="Cell value or formula" spellcheck="false" autocomplete="off" placeholder="Enter a value or formula"></div>
+      <div class="sheet-format-tools">
+      <label class="layout-control">Number
+        <select id="sheet-number-format" aria-label="Number format">
+          <option value="general">Automatic</option><option value="number">Number</option><option value="percent">Percent</option><option value="currency">Currency (USD)</option>
+        </select>
+      </label>
+      <span class="divider"></span>
       <span class="divider"></span>
       <button data-action="add-rows" title="Add 100 rows">+100 rows</button>
       <button data-action="add-columns" title="Add 10 columns">+10 cols</button>
@@ -146,6 +158,13 @@
       <button data-style="italic" title="Italic" aria-label="Italic"><em>I</em></button>
       <button data-style="underline" title="Underline" aria-label="Underline"><u>U</u></button>
       <button data-style="strike" title="Strikethrough" aria-label="Strikethrough"><s>S</s></button>
+      <span class="divider"></span>
+      <div class="sheet-align-tools" role="group" aria-label="Horizontal alignment">
+        <button data-sheet-align="left" title="Align left" aria-label="Align left"><svg viewBox="0 0 24 24"><path d="M4 5h16M4 10h10M4 15h16M4 20h10"/></svg></button>
+        <button data-sheet-align="center" title="Align centre" aria-label="Align centre"><svg viewBox="0 0 24 24"><path d="M4 5h16M7 10h10M4 15h16M7 20h10"/></svg></button>
+        <button data-sheet-align="right" title="Align right" aria-label="Align right"><svg viewBox="0 0 24 24"><path d="M4 5h16M10 10h10M4 15h16M10 20h10"/></svg></button>
+      </div>
+      <span class="divider"></span>
       <label class="color-control" title="Font colour">A <input id="sheet-font-color" type="color" value="#000000" aria-label="Font colour"></label>
       <label class="color-control" title="Cell fill"><span class="fill-icon">▰</span><input id="sheet-fill-color" type="color" value="#fff2cc" aria-label="Cell fill colour"></label>
       <label class="layout-control" title="Cell border placement">Borders
@@ -162,15 +181,17 @@
       <button data-action="clear-colors" title="Remove font and fill colours from the selected cells">Clear colours</button>
       <button data-action="image" title="Insert image in the selected cell">Image</button>
       <input id="sheet-image-input" type="file" accept="image/png,image/jpeg,image/gif" hidden>
-      <span class="hint">Enter moves down, Tab moves right, F2 edits, Escape cancels.</span>
+      </div>
     </div>
     <div class="sheet-canvas">
       <div class="grid" id="sheet-grid" tabindex="0"></div>
     </div>
     <div class="sheet-tabs" id="sheet-tabs"></div>
+    <div class="sheet-summary" id="sheet-summary" role="status">A1</div>
   </section>
 
   <section id="editor-image" class="editor hidden">
+    <div class="workspace-menus" data-workspace-menus="image"></div>
     <div class="toolbar image-toolbar" id="image-toolbar" aria-label="Image editing tools">
       <div class="image-commandbar">
         <button data-action="image-create">New</button>
@@ -221,9 +242,11 @@
         <input id="image-width" type="hidden" value="1200">
         <input id="image-height" type="hidden" value="800">
         <label class="layout-control">Zoom <select id="image-zoom" aria-label="Canvas zoom"><option value="0.25">25%</option><option value="0.5">50%</option><option value="0.75" selected>75%</option><option value="1">100%</option><option value="1.5">150%</option><option value="2">200%</option></select></label>
+        <button type="button" data-workspace-action="image-fit" title="Fit canvas to workspace">Fit canvas</button>
         <label class="layout-control">Fill tolerance <input id="image-fill-tolerance" type="number" min="0" max="255" value="24" aria-label="Fill tolerance"></label>
         <span class="image-option-divider"></span>
         <button data-action="image-adjustments">Adjustments</button>
+        <button type="button" id="image-histogram-open" title="Inspect colour distribution">Histogram</button>
         <div class="image-layers-picker" id="image-layers-picker">
           <button type="button" id="image-layers-toggle" aria-haspopup="true" aria-expanded="false" aria-controls="image-layers">Layers <span aria-hidden="true">▾</span></button>
           <aside class="image-layers" id="image-layers" aria-label="Layers" hidden>
@@ -236,6 +259,15 @@
       </div>
       <input id="image-input" type="file" accept=".png,.jpg,.jpeg,.gif,.tif,.tiff,.bmp,.iff,.lbm,.psd,.webp,.avif" hidden>
     </div>
+    <dialog id="image-histogram-dialog" class="file-dialog workspace-dialog" aria-labelledby="image-histogram-title">
+      <div class="dialog-heading"><div><h2 id="image-histogram-title">Histogram</h2><p>Colour distribution of the visible image.</p></div></div>
+      <div class="workspace-dialog-fields">
+        <canvas id="image-histogram" width="480" height="180" aria-label="RGB and luminance histogram"></canvas>
+        <label>Channel <select id="image-histogram-channel"><option value="rgb">RGB</option><option value="luma">Luminance</option><option value="red">Red</option><option value="green">Green</option><option value="blue">Blue</option></select></label>
+        <p id="image-histogram-summary" role="status"></p>
+      </div>
+      <div class="dialog-footer"><span></span><button type="button" id="image-histogram-close" class="primary">Done</button></div>
+    </dialog>
     <div class="image-workspace">
       <aside class="image-tool-rail" id="image-tool-rail" aria-label="Image tools">
         <svg class="image-icon-sprite" aria-hidden="true">
@@ -415,6 +447,19 @@
   </div>
 </dialog>
 
-<script type="module" src="/app.js?v=images-editor"></script>
+<dialog id="workspace-dialog" class="file-dialog workspace-dialog" aria-labelledby="workspace-dialog-title">
+  <form id="workspace-find-form">
+    <div class="dialog-heading"><div><h2 id="workspace-dialog-title">Find and replace</h2><p id="workspace-dialog-description">Search the current document.</p></div><button type="button" id="workspace-close" aria-label="Close">×</button></div>
+    <div class="workspace-dialog-fields">
+      <label>Find <input id="workspace-find" autocomplete="off" required></label>
+      <label>Replace with <input id="workspace-replace" autocomplete="off"></label>
+      <label class="workspace-check"><input type="checkbox" id="workspace-case"> Match case</label>
+      <p id="workspace-result" role="status"></p>
+    </div>
+    <div class="dialog-footer"><span></span><button type="button" id="workspace-replace-one">Replace</button><button type="button" id="workspace-replace-all">Replace all</button><button class="primary" type="submit">Find next</button></div>
+  </form>
+</dialog>
+
+<script type="module" src="/app.js?v=workspace-2"></script>
 </body>
 </html>

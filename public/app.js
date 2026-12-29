@@ -1,7 +1,8 @@
 // Suite shell: view switching, file browsing, and save/open/import.
-import { createWordEditor } from './word.js?v=image-drop-move-resize';
+import { createWordEditor } from './word.js?v=workspace-2';
 import { createSheetEditor } from './sheets.js';
 import { createImageEditor } from './images.js';
+import { installWorkspaceMenus } from './workspace.js?v=workspace-2';
 import { SAVE_FORMATS, extensionOf, kindOf, usedRange } from '/shared/model.js';
 import { paperDimensions } from '/shared/paper.js';
 
@@ -46,6 +47,7 @@ const editors = {
 };
 
 let view = 'word';
+installWorkspaceMenus(editors, () => view);
 let formatKind = '';
 let openFolder = '';
 let dialogMode = 'open';

@@ -20,7 +20,7 @@ export function decodeEntities(text) {
       const code = body[1] === 'x' || body[1] === 'X'
         ? parseInt(body.slice(2), 16)
         : parseInt(body.slice(1), 10);
-      return Number.isFinite(code) ? String.fromCodePoint(code) : whole;
+      return Number.isInteger(code) && code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : whole;
     }
     const named = ENTITIES[body.toLowerCase()];
     return named === undefined ? whole : named;
@@ -116,6 +116,7 @@ export function parseMarkup(source) {
     stack[stack.length - 1].children.push(node);
     if (VOID_TAGS.has(tag) || m[4] === '/') continue;
     if (RAW_TEXT_TAGS.has(tag)) rawUntil = tag;
+    if (stack.length >= 128) throw new Error('Markup nesting is too deep');
     stack.push(node);
   }
   pushText(source.slice(cursor));

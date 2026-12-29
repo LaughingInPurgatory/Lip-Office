@@ -3,7 +3,7 @@
 // writing .xlsx/.ods.
 import { makeEngine, numToCol, toRef, parseRef } from '/shared/formula.js';
 import { blankSheet, normalizeSheet, usedRange } from '/shared/model.js';
-import { MAX_IMAGE_BYTES } from '/shared/images.js';
+import { MAX_IMAGE_BYTES, parseImageDataUrl } from '/shared/images.js';
 
 const START_ROWS = 100;
 const START_COLS = 26;
@@ -126,7 +126,14 @@ export function createSheetEditor(root) {
     for (const [ref, td] of nodes) {
       const raw = cells[ref];
       const image = sheet().images?.[ref];
-      const shown = raw === undefined ? '' : engine.display(ref);
+      let shown = raw === undefined ? '' : engine.display(ref);
+      const numberFormat = sheet().cellStyles?.[ref]?.numberFormat;
+      if (shown !== '' && Number.isFinite(Number(shown)) && numberFormat) {
+        const value = Number(shown);
+        if (numberFormat === 'percent') shown = (value * 100).toFixed(2) + '%';
+        else if (numberFormat === 'currency') shown = value.toLocaleString('en-US', { style: 'currency', currency: 'USD' });
+        else if (numberFormat === 'number') shown = value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      }
       td.replaceChildren();
       if (image) {
         const img = document.createElement('img');
@@ -149,6 +156,7 @@ export function createSheetEditor(root) {
       td.style.fontStyle = style?.italic ? 'italic' : '';
       td.style.textDecorationLine = [style?.underline ? 'underline' : '', style?.strike ? 'line-through' : ''].filter(Boolean).join(' ');
       td.style.color = style?.fontColor || '';
+      td.style.textAlign = style?.align || '';
       td.style.backgroundColor = style?.fillColor || '';
       td.style.border = '';
       for (const side of ['top', 'right', 'bottom', 'left']) {
@@ -216,9 +224,22 @@ export function createSheetEditor(root) {
   function syncFormula() {
     const ref = toRef(cursor.col, cursor.row);
     formulaRef = ref;
-    refBox.textContent = ref;
+    refBox.value = ref;
+    const selected = selectedTds.size;
+    const summary = root.querySelector('#sheet-summary');
+    if (summary) {
+      const values = [];
+      if (selected > 1) forSelectedCells((cell) => {
+        const value = sheet().cells[cell];
+        if (value !== undefined && String(value).trim() !== '' && Number.isFinite(Number(value))) values.push(Number(value));
+      });
+      summary.textContent = selected > 1
+        ? `${selected.toLocaleString()} cells${values.length ? ` · Sum: ${values.reduce((a, b) => a + b, 0).toLocaleString()} · Average: ${(values.reduce((a, b) => a + b, 0) / values.length).toLocaleString(undefined, { maximumFractionDigits: 2 })}` : ''}`
+        : ref;
+    }
     formulaInput.value = sheet().cells[ref] ?? '';
     const style = sheet().cellStyles?.[ref] || {};
+    root.querySelector('#sheet-number-format').value = style.numberFormat || 'general';
     fontFamilySelect.value = style.fontFamily || '';
     fontSizeSelect.value = style.fontSize ? String(style.fontSize) : '';
     fontColorInput.value = style.fontColor || '#000000';
@@ -227,6 +248,9 @@ export function createSheetEditor(root) {
     borderColorInput.value = border?.color || '#000000';
     for (const button of toolbar.querySelectorAll('[data-style]')) {
       button.setAttribute('aria-pressed', style[button.dataset.style] ? 'true' : 'false');
+    }
+    for (const button of toolbar.querySelectorAll('[data-sheet-align]')) {
+      button.setAttribute('aria-pressed', String(style.align === button.dataset.sheetAlign));
     }
   }
 
@@ -240,6 +264,26 @@ export function createSheetEditor(root) {
     if (options.edit) beginEdit(options.initial ?? null);
     else host.focus();
   }
+
+  refBox.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') { refBox.value = toRef(cursor.col, cursor.row); host.focus(); }
+    if (event.key !== 'Enter') return;
+    event.preventDefault();
+    const parts = refBox.value.trim().toUpperCase().split(':');
+    if (parts.length > 2 || parts.some((ref) => !/^[A-Z]{1,3}[1-9]\d{0,4}$/.test(ref))) { refBox.value = toRef(cursor.col, cursor.row); return; }
+    const start = parseRef(parts[0]), end = parseRef(parts[1] || parts[0]);
+    const maxCol = Math.max(start.col, end.col), maxRow = Math.max(start.row, end.row);
+    if (maxCol > MAX_COLS || maxRow > MAX_ROWS) { refBox.value = toRef(cursor.col, cursor.row); return; }
+    if (maxCol > cols || maxRow > rows) {
+      // Avoid building an enormous grid from a single jump.
+      if (Math.max(cols, maxCol) * Math.max(rows, maxRow) > 150000) { refBox.value = toRef(cursor.col, cursor.row); return; }
+      cols = Math.max(cols, maxCol); rows = Math.max(rows, maxRow); build();
+    }
+    selectionAnchor = start;
+    moveCursor(end.col, end.row, { extend: true });
+  });
+  refBox.addEventListener('focus', () => refBox.select());
+  refBox.addEventListener('blur', () => { refBox.value = toRef(cursor.col, cursor.row); });
 
   function commitEdit() {
     if (editing) editing.settle(true);
@@ -366,6 +410,48 @@ export function createSheetEditor(root) {
   });
   document.addEventListener('mouseup', () => { selectingCells = false; });
 
+  host.addEventListener('paste', (event) => {
+    if (editing || !event.clipboardData) return;
+    const text = event.clipboardData.getData('text/plain');
+    if (!text) return;
+    const lines = text.replace(/\r\n?/g, '\n').replace(/\n$/, '').split('\n');
+    const matrix = lines.map((line) => line.split('\t'));
+    const endRow = cursor.row + matrix.length - 1;
+    const endCol = cursor.col + matrix.reduce((max, line) => Math.max(max, line.length), 0) - 1;
+    if (endRow > MAX_ROWS || endCol > MAX_COLS || matrix.length * (endCol - cursor.col + 1) > 100000 ||
+        Math.max(rows, endRow) * Math.max(cols, endCol) > 150000) {
+      event.preventDefault();
+      window.alert('The pasted range exceeds the supported grid size.');
+      return;
+    }
+    event.preventDefault();
+    const start = { ...cursor };
+    matrix.forEach((line, y) => line.forEach((value, x) => {
+      const ref = toRef(start.col + x, start.row + y);
+      if (value === '') delete sheet().cells[ref]; else sheet().cells[ref] = value;
+    }));
+    if (endRow > rows || endCol > cols) {
+      rows = Math.max(rows, endRow); cols = Math.max(cols, endCol); build();
+    } else refresh();
+    selectionAnchor = start;
+    cursor = { col: endCol, row: endRow };
+    markSelected(); syncFormula();
+  });
+  host.addEventListener('copy', (event) => {
+    if (editing || !event.clipboardData) return;
+    const firstCol = Math.min(selectionAnchor.col, cursor.col), lastCol = Math.max(selectionAnchor.col, cursor.col);
+    const firstRow = Math.min(selectionAnchor.row, cursor.row), lastRow = Math.max(selectionAnchor.row, cursor.row);
+    if ((lastCol - firstCol + 1) * (lastRow - firstRow + 1) > 100000) return;
+    const lines = [];
+    for (let row = firstRow; row <= lastRow; row++) {
+      const line = [];
+      for (let col = firstCol; col <= lastCol; col++) line.push(sheet().cells[toRef(col, row)] ?? '');
+      lines.push(line.join('\t'));
+    }
+    event.clipboardData.setData('text/plain', lines.join('\n'));
+    event.preventDefault();
+  });
+
   host.addEventListener('dblclick', (event) => {
     const td = event.target.closest('td[data-ref]');
     if (!td) return;
@@ -457,6 +543,75 @@ export function createSheetEditor(root) {
     updateSelectedStyles((style) => { if (active) delete style[property]; else style[property] = true; });
   }
 
+  let searchPosition = -1;
+  let searchKey = '';
+  function matchingCells(query, matchCase) {
+    if (!query) return [];
+    const needle = matchCase ? query : query.toLowerCase();
+    return Object.entries(sheet().cells).filter(([, value]) =>
+      (matchCase ? String(value) : String(value).toLowerCase()).includes(needle)
+    ).map(([ref]) => ref).sort((a, b) => {
+      const x = parseRef(a), y = parseRef(b);
+      return x.row - y.row || x.col - y.col;
+    });
+  }
+  function workspaceFind(query, matchCase) {
+    const key = String(matchCase) + ':' + query;
+    if (key !== searchKey) { searchKey = key; searchPosition = -1; }
+    const matches = matchingCells(query, matchCase);
+    if (!matches.length) return 'No matches';
+    searchPosition = (searchPosition + 1) % matches.length;
+    const { col, row } = parseRef(matches[searchPosition]);
+    moveCursor(col, row);
+    return `${matches[searchPosition]} · ${searchPosition + 1} of ${matches.length} cells`;
+  }
+  function workspaceReplace(query, replacement, matchCase, all) {
+    const matches = matchingCells(query, matchCase);
+    if (!matches.length) return 'No matches';
+    const chosen = all ? matches : [matches[Math.max(0, searchPosition) % matches.length]];
+    const pattern = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), matchCase ? 'g' : 'gi');
+    for (const ref of chosen) sheet().cells[ref] = String(sheet().cells[ref]).replace(pattern, () => replacement);
+    searchPosition = -1;
+    refresh();
+    syncFormula();
+    return `Updated ${chosen.length} ${chosen.length === 1 ? 'cell' : 'cells'}`;
+  }
+
+  function workspaceSort(descending) {
+    const firstCol = Math.min(selectionAnchor.col, cursor.col), lastCol = Math.max(selectionAnchor.col, cursor.col);
+    const firstRow = Math.min(selectionAnchor.row, cursor.row), lastRow = Math.max(selectionAnchor.row, cursor.row);
+    if (firstRow === lastRow) return 'Select at least two rows to sort.';
+    if ((lastRow - firstRow + 1) * (lastCol - firstCol + 1) > 100000) return 'Select a range of at most 100,000 cells to sort.';
+    const records = [];
+    for (let row = firstRow; row <= lastRow; row++) {
+      const record = [];
+      for (let col = firstCol; col <= lastCol; col++) {
+        const ref = toRef(col, row);
+        if (String(sheet().cells[ref] || '').startsWith('=')) return 'Sorting formulas is unavailable. Select a range of values.';
+        record.push({ value: sheet().cells[ref], style: sheet().cellStyles?.[ref], image: sheet().images?.[ref] });
+      }
+      records.push(record);
+    }
+    const key = cursor.col - firstCol;
+    records.sort((a, b) => {
+      const x = String(a[key].value ?? ''), y = String(b[key].value ?? '');
+      const order = x.trim() && y.trim() && Number.isFinite(Number(x)) && Number.isFinite(Number(y))
+        ? Number(x) - Number(y) : x.localeCompare(y, undefined, { numeric: true });
+      return descending ? -order : order;
+    });
+    records.forEach((record, index) => record.forEach((entry, offset) => {
+      const ref = toRef(firstCol + offset, firstRow + index);
+      for (const [map, value] of [[sheet().cells, entry.value], [sheet().cellStyles, entry.style], [sheet().images, entry.image]]) {
+        if (!map) continue;
+        if (value === undefined) delete map[ref]; else map[ref] = value;
+      }
+    }));
+    refresh();
+    markSelected();
+    syncFormula();
+    return `Sorted ${records.length} rows by ${numToCol(cursor.col)}`;
+  }
+
   function applyBorderPreset(mode) {
     const firstCol = Math.min(selectionAnchor.col, cursor.col);
     const lastCol = Math.max(selectionAnchor.col, cursor.col);
@@ -477,8 +632,15 @@ export function createSheetEditor(root) {
   }
 
   fontFamilySelect.addEventListener('change', applySelectedFont);
+  root.querySelector('#sheet-number-format').addEventListener('change', (event) => {
+    const value = event.target.value;
+    updateSelectedStyles((style) => { if (value === 'general') delete style.numberFormat; else style.numberFormat = value; });
+  });
   fontSizeSelect.addEventListener('change', applySelectedFont);
   toolbar.querySelectorAll('[data-style]').forEach((button) => button.addEventListener('click', () => toggleSelectedStyle(button.dataset.style)));
+  toolbar.querySelectorAll('[data-sheet-align]').forEach((button) => button.addEventListener('click', () => {
+    updateSelectedStyles((style) => { style.align = button.dataset.sheetAlign; });
+  }));
   fontColorInput.addEventListener('input', () => updateSelectedStyles((style) => { style.fontColor = fontColorInput.value; }));
   fillColorInput.addEventListener('input', () => updateSelectedStyles((style) => { style.fillColor = fillColorInput.value; }));
   borderModeSelect.addEventListener('change', () => applyBorderPreset(borderModeSelect.value));
@@ -560,7 +722,10 @@ export function createSheetEditor(root) {
     }
     const reader = new FileReader();
     reader.addEventListener('load', () => {
-      if (typeof reader.result !== 'string') return;
+      if (typeof reader.result !== 'string' || !parseImageDataUrl(reader.result)) {
+        window.alert('This image has invalid or oversized dimensions.');
+        return;
+      }
       const probe = new Image();
       probe.addEventListener('load', () => {
         const scale = Math.min(1, 320 / probe.naturalWidth, 240 / probe.naturalHeight);
@@ -580,6 +745,9 @@ export function createSheetEditor(root) {
   return {
     kind: 'sheet',
     name: '',
+    workspaceFind,
+    workspaceReplace,
+    workspaceSort,
 
     newDocument() {
       doc = blankSheet();
